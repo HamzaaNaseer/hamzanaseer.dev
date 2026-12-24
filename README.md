@@ -5,7 +5,7 @@ The desert, the water and the sea are drawn live with WebGL2, without libraries,
 
 ## Put it online
 
-Every push to `main` deploys to Vercel. The folder also works as it is on any static host.
+`main` is the live site, and Vercel deploys it. Changes go in through a pull request only: a direct push or force push to `main` is undone by `.github/workflows/guard-main.yml`, which also opens an issue.
 
 ## Change something
 
