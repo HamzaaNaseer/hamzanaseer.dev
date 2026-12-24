@@ -72,12 +72,22 @@ jobs:
           kind="Direct push"
           [ "$FORCED" = "true" ] && kind="Force push"
 
+          # Vercel does not redeploy a commit it has already seen, so the good
+          # files go into a new commit on top of the last good one.
+          restore() {
+            local tree new
+            tree=$(gh api "repos/$REPO/git/commits/$target" --jq .tree.sha) &&
+            new=$(gh api "repos/$REPO/git/commits" -f tree="$tree" -f "parents[]=$target" \
+              -f message="Restore $BRANCH to ${target:0:7}" --jq .sha) &&
+            gh api -X PATCH "repos/$REPO/git/refs/heads/$BRANCH" -f sha="$new" -F force=true >/dev/null
+          }
+
           now=$(gh api "repos/$REPO/git/ref/heads/$BRANCH" --jq .object.sha)
           if [ "$now" != "$AFTER" ]; then
             result="**Not moved back:** \`$BRANCH\` had already changed again, to \`$now\`. Check that commit by hand."
             title="$kind to $BRANCH needs a look"
-          elif gh api -X PATCH "repos/$REPO/git/refs/heads/$BRANCH" -f sha="$target" -F force=true >/dev/null; then
-            result="\`$BRANCH\` was moved back to \`$target\`."
+          elif restore; then
+            result="\`$BRANCH\` is back to the files of \`$target\`, in a new commit so the site redeploys."
             title="$kind to $BRANCH was undone"
           else
             result="**Moving back failed.** \`$BRANCH\` is still at \`$AFTER\`. The last good commit is \`$target\`."
@@ -87,7 +97,7 @@ jobs:
           body=$(printf '%s\n' \
             "$result" "" \
             "- Pushed by: \`$ACTOR\`" \
-            "- Removed commit: $AFTER" \
+            "- Pushed commit: $AFTER" \
             "- Branch was at: $BEFORE" \
             "- Run: $RUN_URL" "" \
             "**If this was you**, put the work on a branch and open a pull request:" "" \
