@@ -64,7 +64,7 @@ jobs:
           target=$BEFORE
           for _ in $(seq 200); do
             is_good "$target" && break
-            target=$(gh api "repos/$REPO/commits/$target" --jq '.parents[0].sha // empty')
+            target=$(gh api "repos/$REPO/commits/$target" --jq '.parents[0].sha // empty') || target=""
             [ -n "$target" ] || break
           done
           if [ -z "$target" ] || ! is_good "$target"; then target=$BASELINE; fi
