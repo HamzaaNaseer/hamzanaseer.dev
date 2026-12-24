@@ -1,0 +1,98 @@
+name: Guard main
+
+# main is the live site. The only way in is a merged pull request.
+# A direct push or a force push is moved back to the last good commit,
+# and an issue is opened with the commit that was removed.
+#
+# This is the second lock. The first is the "Protect main" ruleset, which
+# refuses such pushes before they land. A push that deletes or edits this
+# file can get past this workflow, but not past the ruleset.
+
+on:
+  push:
+    branches: [guard-test]
+
+permissions:
+  contents: write
+  issues: write
+  pull-requests: read
+
+concurrency:
+  group: guard-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  guard:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      # Nothing from the pushed code is checked out or run here.
+      - name: Check how this commit got here
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          OWNER: ${{ github.repository_owner }}
+          BRANCH: ${{ github.ref_name }}
+          BEFORE: ${{ github.event.before }}
+          AFTER: ${{ github.event.after }}
+          FORCED: ${{ github.event.forced }}
+          ACTOR: ${{ github.actor }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          # First commit of the site, from before this rule existed.
+          BASELINE: 3b30586f8c6ef957257ea0a7184b6a66ad6ded36
+        run: |
+          set -euo pipefail
+
+          merged_commits() {
+            gh api --paginate "repos/$REPO/pulls?state=closed&base=$BRANCH&per_page=100" \
+              --jq '.[] | select(.merged_at != null) | .merge_commit_sha'
+          }
+          is_good() { [ "$1" = "$BASELINE" ] || grep -qxF "$1" <<<"$GOOD"; }
+
+          # GitHub can take a few seconds to record a merge.
+          for try in 1 2 3 4; do
+            GOOD=$(merged_commits)
+            if [ "$FORCED" != "true" ] && is_good "$AFTER"; then
+              echo "$AFTER came from a merged pull request. Nothing to do."
+              exit 0
+            fi
+            [ "$FORCED" = "true" ] && break
+            sleep 4
+          done
+
+          # Walk back from where the branch was to the last good commit.
+          target=$BEFORE
+          for _ in $(seq 200); do
+            is_good "$target" && break
+            target=$(gh api "repos/$REPO/commits/$target" --jq '.parents[0].sha // empty')
+            [ -n "$target" ] || break
+          done
+          if [ -z "$target" ] || ! is_good "$target"; then target=$BASELINE; fi
+
+          kind="Direct push"
+          [ "$FORCED" = "true" ] && kind="Force push"
+
+          now=$(gh api "repos/$REPO/git/ref/heads/$BRANCH" --jq .object.sha)
+          if [ "$now" != "$AFTER" ]; then
+            result="**Not moved back:** \`$BRANCH\` had already changed again, to \`$now\`. Check that commit by hand."
+            title="$kind to $BRANCH needs a look"
+          elif gh api -X PATCH "repos/$REPO/git/refs/heads/$BRANCH" -f sha="$target" -F force=true >/dev/null; then
+            result="\`$BRANCH\` was moved back to \`$target\`."
+            title="$kind to $BRANCH was undone"
+          else
+            result="**Moving back failed.** \`$BRANCH\` is still at \`$AFTER\`. The last good commit is \`$target\`."
+            title="$kind to $BRANCH could NOT be undone"
+          fi
+
+          body=$(printf '%s\n' \
+            "$result" "" \
+            "- Pushed by: \`$ACTOR\`" \
+            "- Removed commit: $AFTER" \
+            "- Branch was at: $BEFORE" \
+            "- Run: $RUN_URL" "" \
+            "**If this was you**, put the work on a branch and open a pull request:" "" \
+            '```' "git fetch origin $AFTER" "git push origin $AFTER:refs/heads/my-change" '```' "" \
+            "**If it was not you**, change your GitHub password, delete old tokens and SSH keys, and do not run that commit.")
+          gh api "repos/$REPO/issues" -f title="$title" -f body="$body" -f "assignees[]=$OWNER" --jq .html_url
+          echo "::error::$title"
+          exit 1
